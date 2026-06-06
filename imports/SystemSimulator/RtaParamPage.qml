@@ -1,6 +1,7 @@
 import QtQuick 2.15
 import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
+import QtQuick.Dialogs
 import SystemSimulator 1.0
 import VirtualMachine
 import QtCore
@@ -47,10 +48,44 @@ Item {
                 console.error("Generation Failed:", msg)
             }
         }
+
+        onLlvmtaFinished: (success, msg) => {
+            llvmtaLastSuccess = success
+            llvmtaMessage = msg
+
+            if (success) {
+                requestMessage = ""
+                resetHighlights()
+                console.log("LLVMTA analysis completed. Tasks:", client.tasks.length)
+            } else {
+                console.error("LLVMTA analysis failed:", msg)
+            }
+        }
     }
 
     property bool generating: false
     property string requestMessage: ""
+
+    property string llvmtaMessage: ""
+    property bool llvmtaLastSuccess: false
+
+    // 随机系统使用 client.coreCount；LLVMTA 结果根据 partition 自动计算。
+    readonly property int displayedCoreCount: {
+        var taskArray = asJs(client.tasks)
+
+        if (!taskArray || taskArray.length === 0)
+            return client.coreCount
+
+        var maxPartition = -1
+
+        for (var i = 0; i < taskArray.length; i++) {
+            var partition = toNum(taskArray[i].partition)
+            if (partition > maxPartition)
+                maxPartition = partition
+        }
+
+        return Math.max(1, maxPartition + 1)
+    }
 
     Timer {
         id: generateTimeoutTimer
@@ -63,6 +98,17 @@ Item {
                 requestMessage = "请求超时，请检查后端服务或IP地址"
                 console.error(requestMessage)
             }
+        }
+    }
+
+    FolderDialog {
+        id: testcaseFolderDialog
+        title: "选择 LLVMTA 测试用例文件夹"
+
+        onAccepted: {
+            var backendPath = toBackendPath(selectedFolder.toString())
+            client.llvmtaTestcasePath = backendPath
+            llvmtaMessage = ""
         }
     }
 
@@ -85,6 +131,36 @@ Item {
 
     function asJs(v) {
         try { return JSON.parse(JSON.stringify(v)) } catch (e) { return null }
+    }
+
+    function toBackendPath(value) {
+        var path = String(value)
+
+        try {
+            path = decodeURIComponent(path)
+        } catch (error) {
+            console.warn("Unable to decode selected path:", error)
+        }
+
+        path = path.replace(/\\/g, "/")
+
+        var wslMatch = path.match(
+                    /^file:\/\/(?:wsl\.localhost|wsl\$)\/[^/]+(\/.*)$/i)
+
+        if (wslMatch && wslMatch.length > 1)
+            return wslMatch[1]
+
+        if (path.indexOf("file:///") === 0)
+            path = path.substring(8)
+        else if (path.indexOf("file://") === 0)
+            path = path.substring(7)
+
+        if (/^[A-Za-z]:\//.test(path)) {
+            var driveLetter = path.charAt(0).toLowerCase()
+            return "/mnt/" + driveLetter + path.substring(2)
+        }
+
+        return path
     }
 
     function handleTaskView(taskData) {
@@ -151,28 +227,65 @@ Item {
                 spacing: 20
 
                 Rectangle {
+                    // 固定左侧宽度，绝不挤压右侧任务/资源显示区域。
                     Layout.preferredWidth: 420
                     Layout.minimumWidth: 420
+                    Layout.maximumWidth: 420
                     Layout.fillHeight: true
+
                     radius: 8
                     color: panelBg
                     border.color: borderColor
                     border.width: 1
+                    clip: true
 
                     ColumnLayout {
                         anchors.fill: parent
                         anchors.margins: 20
-                        spacing: 15
+                        spacing: 12
 
                         Label {
-                            text: "参数设置"
+                            text: "系统信息获取"
                             font.bold: true
                             font.pixelSize: 18
                             color: titleColor
                             Layout.alignment: Qt.AlignHCenter
                         }
 
-                        Rectangle { height: 1; Layout.fillWidth: true; color: borderColor }
+                        TabBar {
+                            id: systemSourceTabs
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 42
+                            currentIndex: 0
+
+                            background: Rectangle {
+                                color: headerBg
+                                radius: 6
+                                border.color: borderColor
+                            }
+
+                            TabButton {
+                                text: "随机系统生成"
+                            }
+
+                            TabButton {
+                                text: "LLVMTA 分析"
+                            }
+                        }
+
+                        StackLayout {
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            currentIndex: systemSourceTabs.currentIndex
+
+                            // ================= 随机系统生成 =================
+                            Item {
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+
+                                ColumnLayout {
+                                    anchors.fill: parent
+                                    spacing: 12
 
                         ScrollView {
                             Layout.fillWidth: true
@@ -421,7 +534,7 @@ Item {
                             text: "生成系统"
                             Layout.fillWidth: true
                             Layout.preferredHeight: 48
-                            enabled: !generating
+                            enabled: !generating && !client.llvmtaRunning
 
                             background: Rectangle {
                                 color: parent.down ? primaryDown : primaryColor
@@ -452,6 +565,215 @@ Item {
                             Layout.fillWidth: true
                             wrapMode: Text.WordWrap
                             font.pixelSize: 12
+                        }
+                                }
+                            }
+
+                            // ================= LLVMTA 分析 =================
+                            Item {
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+
+                                ColumnLayout {
+                                    anchors.fill: parent
+                                    spacing: 16
+
+                                    Label {
+                                        text: "通过 LLVMTA 获取任务 WCET"
+                                        Layout.fillWidth: true
+                                        color: titleColor
+                                        font.pixelSize: 15
+                                        font.bold: true
+                                        wrapMode: Text.WordWrap
+                                    }
+
+                                    Label {
+                                        text: "测试用例目录"
+                                        Layout.fillWidth: true
+                                        color: textColor
+                                        font: mainFont
+                                    }
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 8
+
+                                        TextField {
+                                            id: testcasePathField
+                                            Layout.fillWidth: true
+                                            Layout.minimumWidth: 0
+                                            Layout.preferredHeight: inputHeight
+                                            selectByMouse: true
+                                            placeholderText: "/home/user/llvmta/testcases/Benchmarks/test"
+                                            color: titleColor
+                                            font: mainFont
+
+                                            background: Rectangle {
+                                                color: inputBg
+                                                radius: 4
+                                                border.width: 1
+                                                border.color: testcasePathField.activeFocus
+                                                              ? primaryColor
+                                                              : borderColor
+                                            }
+
+                                            Binding {
+                                                target: testcasePathField
+                                                property: "text"
+                                                value: client.llvmtaTestcasePath
+                                                when: !testcasePathField.activeFocus
+                                            }
+
+                                            onEditingFinished: {
+                                                client.llvmtaTestcasePath = text.trim()
+                                            }
+                                        }
+
+                                        Button {
+                                            text: "选择"
+                                            Layout.preferredWidth: 68
+                                            Layout.maximumWidth: 68
+                                            Layout.preferredHeight: inputHeight
+                                            enabled: !generating && !client.llvmtaRunning
+                                            onClicked: testcaseFolderDialog.open()
+                                        }
+                                    }
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+
+                                        Label {
+                                            text: "处理器频率（GHz）"
+                                            Layout.preferredWidth: 160
+                                            color: textColor
+                                            font: mainFont
+                                        }
+
+                                        TextField {
+                                            id: frequencyField
+                                            Layout.fillWidth: true
+                                            Layout.minimumWidth: 0
+                                            Layout.preferredHeight: inputHeight
+                                            selectByMouse: true
+                                            horizontalAlignment: Text.AlignHCenter
+                                            verticalAlignment: Text.AlignVCenter
+                                            color: titleColor
+                                            font: mainFont
+
+                                            validator: DoubleValidator {
+                                                bottom: 0.001
+                                                top: 100.0
+                                                decimals: 6
+                                                notation: DoubleValidator.StandardNotation
+                                            }
+
+                                            background: Rectangle {
+                                                color: inputBg
+                                                radius: 4
+                                                border.width: 1
+                                                border.color: frequencyField.activeFocus
+                                                              ? primaryColor
+                                                              : borderColor
+                                            }
+
+                                            Binding {
+                                                target: frequencyField
+                                                property: "text"
+                                                value: Number(client.llvmtaFrequencyGHz).toString()
+                                                when: !frequencyField.activeFocus
+                                            }
+
+                                            onEditingFinished: {
+                                                var frequency = Number(text)
+                                                if (isFinite(frequency) && frequency > 0)
+                                                    client.llvmtaFrequencyGHz = frequency
+                                            }
+                                        }
+                                    }
+
+                                    Button {
+                                        text: client.llvmtaRunning
+                                              ? "LLVMTA 分析中..."
+                                              : "运行 LLVMTA"
+                                        Layout.fillWidth: true
+                                        Layout.preferredHeight: 48
+                                        enabled: !generating && !client.llvmtaRunning
+
+                                        background: Rectangle {
+                                            radius: 6
+                                            color: parent.enabled
+                                                   ? (parent.down ? primaryDown : primaryColor)
+                                                   : (dark ? "#31545A" : "#B8D8C0")
+                                        }
+
+                                        contentItem: Text {
+                                            text: parent.text
+                                            color: "white"
+                                            font.pixelSize: 16
+                                            font.bold: true
+                                            horizontalAlignment: Text.AlignHCenter
+                                            verticalAlignment: Text.AlignVCenter
+                                        }
+
+                                        onClicked: {
+                                            testcasePathField.focus = false
+                                            frequencyField.focus = false
+
+                                            client.llvmtaTestcasePath =
+                                                    testcasePathField.text.trim()
+
+                                            var frequency = Number(frequencyField.text)
+
+                                            if (client.llvmtaTestcasePath.length === 0) {
+                                                llvmtaLastSuccess = false
+                                                llvmtaMessage = "请选择或输入测试用例目录"
+                                                return
+                                            }
+
+                                            if (!isFinite(frequency) || frequency <= 0) {
+                                                llvmtaLastSuccess = false
+                                                llvmtaMessage = "处理器频率必须大于 0"
+                                                return
+                                            }
+
+                                            client.llvmtaFrequencyGHz = frequency
+                                            llvmtaLastSuccess = false
+                                            llvmtaMessage = "LLVMTA 正在分析，请耐心等待……"
+                                            client.importLlvmtaSystem()
+                                        }
+                                    }
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        visible: client.llvmtaRunning || llvmtaMessage.length > 0
+
+                                        BusyIndicator {
+                                            running: client.llvmtaRunning
+                                            visible: client.llvmtaRunning
+                                            Layout.preferredWidth: 30
+                                            Layout.preferredHeight: 30
+                                        }
+
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: client.llvmtaRunning
+                                                  ? "正在运行 LLVMTA，请耐心等待"
+                                                  : llvmtaMessage
+                                            wrapMode: Text.WordWrap
+                                            color: client.llvmtaRunning
+                                                   ? primaryColor
+                                                   : (llvmtaLastSuccess
+                                                      ? "#67C23A"
+                                                      : "#F56C6C")
+                                            font.pixelSize: 12
+                                        }
+                                    }
+
+                                    Item {
+                                        Layout.fillHeight: true
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -669,7 +991,7 @@ Item {
                                     spacing: 12
 
                                     Repeater {
-                                        model: client.coreCount
+                                        model: displayedCoreCount
 
                                         delegate: Rectangle {
                                             width: 50
