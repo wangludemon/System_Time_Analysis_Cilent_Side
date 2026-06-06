@@ -67,6 +67,5 @@ qt_add_qml_module(isureContent
         QML_FILES SettingsView.qml SettingsViewForm.ui.qml
         RESOURCES images/remove.svg
         RESOURCES images/openEuler.svg
-        QML_FILES SystemSimulatorView.qml
-        QML_FILES RtaPageView.qml
+
 )

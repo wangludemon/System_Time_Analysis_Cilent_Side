@@ -9,14 +9,15 @@ project(iSure LANGUAGES CXX)
 option(USE_GRPC "Enable gRPC/protobuf module" OFF)
 
 # 统一静态 CRT（仅对 MSVC 有效；MinGW 不受影响）
-set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>" CACHE STRING "")
+#set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>" CACHE STRING "")
+# 使用动态 CRT（与 gRPC 库一致）
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL" CACHE STRING "")
 
 ### MOD-2: 调整依赖查找顺序：Qt 始终需要；protobuf/gRPC 仅在 USE_GRPC=ON 时查找
 find_package(Qt6 6.5 REQUIRED COMPONENTS Gui Qml Quick QuickControls2 Svg Charts)
 
 ### MOD-3: 将 protobuf/gRPC 的 find_package 包进条件；并补充 ZLIB（避免你遇到的 ZLIB::ZLIB target 缺失）
 if (USE_GRPC)
-    find_package(ZLIB REQUIRED)          # MOD-3a: 启用 gRPC 时才需要 ZLIB::ZLIB
     find_package(protobuf CONFIG REQUIRED)
     find_package(gRPC    CONFIG REQUIRED)
 endif()
@@ -111,7 +112,6 @@ if (USE_GRPC)
     target_link_libraries(iSure PRIVATE
         protobuf::libprotobuf
         gRPC::grpc++
-        ZLIB::ZLIB
     )
     target_compile_definitions(iSure PRIVATE USE_GRPC=1)
 else()
